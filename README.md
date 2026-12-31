@@ -59,7 +59,7 @@ Build artifacts are written to `out/target/product/kuntao/`. Use the generated f
 
 ## Status
 
-The source is an unofficial development port. ADB, MTP upload/download, boot backup and reboot-to-recovery were tested on the physical Kuntao. The latest touchscreen initialization, UI timeout and QSEE service changes have been built but still require a fresh-device validation. FBE decryption of an encrypted data partition is not yet verified.
+The source is an unofficial development port. ADB, MTP upload/download, boot backup and reboot-to-recovery were tested on the physical Kuntao. Touchscreen initialization, Home button, screen timeout and full recovery reboot were tested on the physical Kuntao. QSEE service registration was observed. FBE decryption of an encrypted data partition is not yet verified.
 
 The current development recovery uses permissive SELinux; it is not a production security boundary. Do not rely on it for protecting data from an untrusted recovery session.
 
