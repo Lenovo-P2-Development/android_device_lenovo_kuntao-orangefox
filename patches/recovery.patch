@@ -214,6 +214,24 @@ index 61d47e5..543c2e4 100644
  	TWFunc::Set_Brightness(DataManager::GetStrValue("tw_brightness"));
  
  #ifdef TW_SCREEN_BLANK_ON_BOOT
+diff --git a/gui/libfoxui_defaults.go b/gui/libfoxui_defaults.go
+index 88d0e6a..c31343f 100644
+--- a/gui/libfoxui_defaults.go
++++ b/gui/libfoxui_defaults.go
+@@ -273,6 +273,13 @@ func copyTheme(ctx android.BaseContext) bool {
+ func globalFlags(ctx android.BaseContext) []string {
+ 	var cflags []string
+ 
++	if ctx.Config().DeviceName() == "kuntao" && getMakeVars(ctx, "TW_NO_SCREEN_BLANK") == "true" {
++		cflags = append(cflags, "-DP2_KUNTAO_UI")
++		if ctx.Config().Getenv("FOX_NO_BLANK_DT2W") == "" {
++			cflags = append(cflags, "-DFOX_NO_BLANK_DT2W=1")
++		}
++	}
++
+ 
+ 	if getMakeVars(ctx, "AB_OTA_UPDATER") == "true" {
+ 		cflags = append(cflags, "-DAB_OTA_UPDATER=1")
 diff --git a/gui/theme/common/languages/bg_BG.xml b/gui/theme/common/languages/bg_BG.xml
 index e38238f..1ee7d3e 100644
 --- a/gui/theme/common/languages/bg_BG.xml
