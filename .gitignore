@@ -1,0 +1,23 @@
+# Build inputs supplied separately; see README.md.
+/prebuilt/Image.gz-dtb
+/recovery/root/vendor/bin/qseecomd
+/recovery/root/vendor/lib64/hw/gatekeeper.msm8953.so
+/recovery/root/vendor/lib64/hw/keystore.msm8953.so
+/recovery/root/vendor/lib64/libdiag.so
+/recovery/root/vendor/lib64/libdrmfs.so
+/recovery/root/vendor/lib64/libdrm.so
+/recovery/root/vendor/lib64/libdrmtime.so
+/recovery/root/vendor/lib64/libGPreqcancel.so
+/recovery/root/vendor/lib64/libGPreqcancel_svc.so
+/recovery/root/vendor/lib64/libops.so
+/recovery/root/vendor/lib64/libqisl.so
+/recovery/root/vendor/lib64/libQSEEComAPI.so
+/recovery/root/vendor/lib64/librpmb.so
+/recovery/root/vendor/lib64/libsecureui.so
+/recovery/root/vendor/lib64/libsecureui_svcsock.so
+/recovery/root/vendor/lib64/libspl.so
+/recovery/root/vendor/lib64/libssd.so
+/recovery/root/vendor/lib64/libStDrvInt.so
+/recovery/root/vendor/lib64/libtime_genoff.so
+/recovery/root/vendor/lib64/vendor.display.config@1.0.so
+/recovery/root/vendor/lib64/vendor.qti.hardware.tui_comm@1.0.so

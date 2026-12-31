@@ -1,0 +1,45 @@
+# Kuntao: actual MSM8953 eMMC controller and DWC3 UDC.
+on init
+    setprop sys.usb.controller 7000000.dwc3
+    setprop sys.usb.configfs 1
+
+on fs
+    wait /dev/block/platform/soc/${ro.boot.bootdevice}
+    symlink /dev/block/platform/soc/${ro.boot.bootdevice} /dev/block/bootdevice
+    mkdir /persist
+    mkdir /firmware
+    mkdir /dsp
+
+    mkdir /vendor/firmware_mnt 0755 root root
+    wait /dev/block/bootdevice/by-name/modem 5
+    mount vfat /dev/block/bootdevice/by-name/modem /vendor/firmware_mnt ro shortname=lower,uid=1000,gid=1000,dmask=227,fmask=337
+
+on post-fs
+    start vendor.qseecomd
+
+on property:hwservicemanager.ready=true && property:vendor.sys.listeners.registered=true
+    start vendor.keymaster-3-0
+    start vendor.gatekeeper-1-0
+
+service vendor.qseecomd /vendor/bin/qseecomd
+    class core
+    disabled
+    user root
+    group root
+    seclabel u:r:recovery:s0
+
+service vendor.keymaster-3-0 /vendor/bin/hw/android.hardware.keymaster@3.0-service
+    interface android.hardware.keymaster@3.0::IKeymasterDevice default
+    class early_hal
+    disabled
+    user nobody
+    group drmrpc
+    seclabel u:r:recovery:s0
+
+service vendor.gatekeeper-1-0 /vendor/bin/hw/android.hardware.gatekeeper@1.0-service
+    interface android.hardware.gatekeeper@1.0::IGatekeeper default
+    class hal
+    disabled
+    user system
+    group system drmrpc
+    seclabel u:r:recovery:s0

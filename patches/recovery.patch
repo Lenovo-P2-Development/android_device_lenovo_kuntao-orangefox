@@ -1,0 +1,1084 @@
+diff --git a/etc/init.rc b/etc/init.rc
+index b9921d4..a5c8fb4 100644
+--- a/etc/init.rc
++++ b/etc/init.rc
+@@ -49,7 +49,7 @@ on init
+     mkdir /sdcard
+     mkdir /system
+     mkdir /data
+-    symlink /data/cache /cache
++    mkdir /cache 0770 system cache
+     mkdir /sideload
+     mkdir /mnt/system
+     mount tmpfs tmpfs /tmp
+@@ -62,15 +62,8 @@ on init
+     write /proc/sys/kernel/panic_on_oops 1
+     write /proc/sys/vm/max_map_count 1000000
+ 
+-    mkdir /dev/binderfs
+-    mount binder binder /dev/binderfs stats=global
+-    chmod 0755 /dev/binderfs
+-    chmod 0666 /dev/binderfs/hwbinder
+-    chmod 0666 /dev/binderfs/binder
+-    chmod 0666 /dev/binderfs/vndbinder
+-    symlink /dev/binderfs/binder /dev/binder
+-    symlink /dev/binderfs/hwbinder /dev/hwbinder
+-    symlink /dev/binderfs/vndbinder /dev/vndbinder
++    # Kuntao 4.19 exposes the original binder, hwbinder and vndbinder devices.
++    # No binderfs mount: CONFIG_ANDROID_BINDERFS is not enabled.
+ 
+     # Create location for fs_mgr to store abbreviated output from filesystem
+     # checker programs.
+@@ -148,15 +141,7 @@ on property:ro.debuggable=1
+ on fs && property:ro.debuggable=1
+     setprop sys.usb.config adb
+ 
+-# Always start adbd on userdebug and eng builds
+-on property:ro.debuggable=1
+-    #write /sys/class/android_usb/android0/enable 1
+-    #start adbd
+-    setprop service.adb.root 1
+ 
+-# Always start adbd on userdebug and eng builds
+-on fs && property:ro.debuggable=1
+-    setprop sys.usb.config adb
+ 
+ service fastbootd /system/bin/fastbootd
+     disabled
+@@ -180,7 +165,7 @@ on fs && property:sys.usb.configfs=1
+     mkdir /config/usb_gadget/g1/functions/ffs.fastboot
+     mkdir /config/usb_gadget/g1/configs/b.1 0777 shell shell
+     # Set current limit to 900mA (b/277022505)
+-    write /config/usb_gadget/g1/configs/b.1/MaxPower 0x384
++    write /config/usb_gadget/g1/configs/b.1/MaxPower 500
+     mkdir /config/usb_gadget/g1/configs/b.1/strings/0x409 0770 shell shell
+ 
+ on fs && property:sys.usb.configfs=0
+@@ -235,25 +220,14 @@ on property:sys.usb.config=none && property:sys.usb.configfs=1
+     stop fastbootd
+     setprop sys.usb.ffs.ready 0
+     rm /config/usb_gadget/g1/configs/b.1/f1
++    rm /config/usb_gadget/g1/configs/b.1/f2
+     setprop sys.usb.state ${sys.usb.config}
+ 
+ on property:sys.usb.config=sideload && property:sys.usb.ffs.ready=1 && property:sys.usb.configfs=1
+-    write /config/usb_gadget/g1/idProduct 0x${ro.recovery.usb.adb.pid}
+-    write /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration "adb"
+-    symlink /config/usb_gadget/g1/functions/ffs.adb /config/usb_gadget/g1/configs/b.1/f1
+-    write /config/usb_gadget/g1/UDC ${sys.usb.controller}
+-    setprop sys.usb.state ${sys.usb.config}
++    exec u:r:recovery:s0 root root -- /system/bin/sh /system/bin/p2_fox_usb.sh sideload
+ 
+ on property:sys.usb.config=adb && property:sys.usb.ffs.ready=1 && property:sys.usb.configfs=1
+-    write /config/usb_gadget/g1/idProduct 0x${ro.recovery.usb.adb.pid}
+-    write /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration "adb"
+-    symlink /config/usb_gadget/g1/functions/ffs.adb /config/usb_gadget/g1/configs/b.1/f1
+-    write /config/usb_gadget/g1/UDC ${sys.usb.controller}
+-    setprop sys.usb.state ${sys.usb.config}
++    exec u:r:recovery:s0 root root -- /system/bin/sh /system/bin/p2_fox_usb.sh adb
+ 
+ on property:sys.usb.config=fastboot && property:sys.usb.ffs.ready=1 && property:sys.usb.configfs=1
+-    write /config/usb_gadget/g1/idProduct 0x${ro.recovery.usb.fastboot.pid}
+-    write /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration "fastboot"
+-    symlink /config/usb_gadget/g1/functions/ffs.fastboot /config/usb_gadget/g1/configs/b.1/f1
+-    write /config/usb_gadget/g1/UDC ${sys.usb.controller}
+-    setprop sys.usb.state ${sys.usb.config}
++    exec u:r:recovery:s0 root root -- /system/bin/sh /system/bin/p2_fox_usb.sh fastboot
+diff --git a/etc/init/keystore2.rc b/etc/init/keystore2.rc
+index fa62662..41b877a 100644
+--- a/etc/init/keystore2.rc
++++ b/etc/init/keystore2.rc
+@@ -6,11 +6,12 @@
+ #
+ # See system/core/init/README.md for information on the init.rc language.
+ 
+-on late-init
++on property:hwservicemanager.ready=true && property:init.svc.vendor.keymaster-3-0=running
+     start keystore2
+ 
+ service keystore2 /system/bin/keystore2 /tmp/misc/keystore
+     class early_hal
++    disabled
+     user root
+     group keystore readproc log
+     writepid /dev/cpuset/foreground/tasks
+diff --git a/gui/blanktimer.cpp b/gui/blanktimer.cpp
+index 1c946ea..636382e 100755
+--- a/gui/blanktimer.cpp
++++ b/gui/blanktimer.cpp
+@@ -47,7 +47,8 @@ bool blanktimer::isScreenOff() {
+ 
+ void blanktimer::setTime(int newtime) {
+ 	pthread_mutex_lock(&mutex);
+-	sleepTimer = newtime;
++	sleepTimer = newtime > 0 ? newtime : 0;
++	setTimer();
+ 	pthread_mutex_unlock(&mutex);
+ }
+ 
+@@ -61,12 +62,12 @@ void blanktimer::checkForTimeout() {
+ 	timespec curTime, diff;
+ 	clock_gettime(CLOCK_MONOTONIC, &curTime);
+ 	diff = TWFunc::timespec_diff(btimer, curTime);
+-	if (sleepTimer > 2 && diff.tv_sec > (sleepTimer - 2) && state == kOn) {
++	if (sleepTimer > 2 && diff.tv_sec >= (sleepTimer - 2) && state == kOn) {
+ 		orig_brightness = getBrightness();
+ 		state = kDim;
+ 		TWFunc::Set_Brightness("5");
+ 	}
+-	if (sleepTimer && diff.tv_sec > sleepTimer && state < kOff) {
++	if (sleepTimer && diff.tv_sec >= sleepTimer && state < kOff) {
+ 		state = kOff;
+ 		TWFunc::Set_Brightness("0");
+ 		TWFunc::check_and_run_script("/system/bin/postscreenblank.sh", "blank");
+diff --git a/gui/gui.cpp b/gui/gui.cpp
+index 61d47e5..543c2e4 100644
+--- a/gui/gui.cpp
++++ b/gui/gui.cpp
+@@ -190,7 +190,7 @@ InputHandler input_handler;
+ 
+ bool InputHandler::processInput(int timeout_ms)
+ {
+-	input_event ev;
++	input_event ev{};
+ 	int ret = ev_get(&ev, timeout_ms);
+ 
+ 	if (ret < 0)
+@@ -205,6 +205,9 @@ bool InputHandler::processInput(int timeout_ms)
+ 		return (ret != -2);  // -2 means no more events in the queue
+ 	}
+ 
++#ifdef P2_KUNTAO_UI
++	if (ev.type == EV_KEY && ev.code == KEY_HOMEPAGE) ev.code = KEY_HOME;
++#endif
+ #ifdef FOX_NO_BLANK_DT2W
+ 	// Display is only dimmed to 0, so touch remains active
+ 	if (blankTimer.isScreenOff()) {
+@@ -251,8 +254,14 @@ bool InputHandler::processInput(int timeout_ms)
+ 						(now.tv_sec - last_off_tap.tv_sec) * 1000 +
+ 						(now.tv_usec - last_off_tap.tv_usec) / 1000;
+ 
+-					if (last_off_tap.tv_sec != 0 &&
+-					    delta_ms >= 80 && delta_ms <= 450) {
++					
++#ifdef P2_KUNTAO_UI
++                        (void)delta_ms;
++                        const bool wake_tap = true;
++#else
++                        const bool wake_tap = last_off_tap.tv_sec != 0 && delta_ms >= 80 && delta_ms <= 450;
++#endif
++                        if (wake_tap) {
+ 						last_off_tap.tv_sec = 0;
+ 						last_off_tap.tv_usec = 0;
+ 						blankTimer.resetTimerAndUnblank();
+@@ -716,7 +725,7 @@ static void loopTimer(int input_timeout_ms)
+ 
+ 	do
+ 	{
+-		bool got_event = input_handler.processInput(input_timeout_ms); // get inputs but don't send drag notices
++		input_handler.processInput(input_timeout_ms); // get inputs but don't send drag notices
+ 		timespec curTime;
+ 		clock_gettime(CLOCK_MONOTONIC, &curTime);
+ 
+@@ -724,9 +733,9 @@ static void loopTimer(int input_timeout_ms)
+ 
+ 		// This is really 2 or TW_FRAMERATE times per second
+ 		// As long as we get events, increase the timeout so we can catch up with input
+-		long timeout = got_event ? 500000000 : (1.0 / TW_FRAMERATE * 1000000000);
++		const long timeout = 1000000000L / TW_FRAMERATE;
+ 
+-		if (diff.tv_sec || diff.tv_nsec > timeout)
++		if (diff.tv_sec || diff.tv_nsec >= timeout)
+ 		{
+ 			// int32_t input_time = TWFunc::timespec_diff_ms(lastCall, curTime);
+ 			// LOGINFO("loopTimer(): %u ms, count: %u\n", input_time, count);
+@@ -739,7 +748,7 @@ static void loopTimer(int input_timeout_ms)
+ 		// We need to sleep some period time microseconds
+ 		//unsigned int sleepTime = 33333 -(diff.tv_nsec / 1000);
+ 		//usleep(sleepTime); // removed so we can scan for input
+-		input_timeout_ms = 0;
++		input_timeout_ms = static_cast<int>((timeout - diff.tv_nsec + 999999) / 1000000);
+ 	} while (1);
+ }
+ 
+@@ -1005,6 +1014,12 @@ void gui_switchControlMode(void)
+ extern "C" int gui_init(void)
+ {
+ 	gr_init();
++#ifdef P2_KUNTAO_UI
++    // Activate the Lenovo Synaptics touchscreen once during GUI startup.
++    TWFunc::write_to_file("/sys/class/graphics/fb0/blank", "4");
++    usleep(1000000);
++    TWFunc::write_to_file("/sys/class/graphics/fb0/blank", "0");
++#endif
+ 	TWFunc::Set_Brightness(DataManager::GetStrValue("tw_brightness"));
+ 
+ #ifdef TW_SCREEN_BLANK_ON_BOOT
+diff --git a/gui/theme/common/languages/bg_BG.xml b/gui/theme/common/languages/bg_BG.xml
+index e38238f..1ee7d3e 100644
+--- a/gui/theme/common/languages/bg_BG.xml
++++ b/gui/theme/common/languages/bg_BG.xml
+@@ -7,22 +7,22 @@
+ 
+ 		<!-- Partition display names -->
+ 		<string name="system">System</string>
+-		<string name="system_image">Системен образ</string>
++		<string name="system_image">System Image</string>
+ 		<string name="vendor">Vendor</string>
+-		<string name="vendor_image">Вендор</string>
++		<string name="vendor_image">Vendor Image</string>
+ 		<string name="boot">Boot</string>
+ 		<string name="recovery">Recovery</string>
+ 		<string name="cache">Cache</string>
+-		<string name="data">Памет на устр.</string>
++		<string name="data">Data</string>
+ 		<string name="sdcard">SD карта</string>
+ 		<string name="internal">Вътрешна памет</string>
+ 		<string name="microsd">Micro SD карта</string>
+-		<string name="usb_storage">USB-Storage</string>
+-		<string name="android_secure">Ниво на сигурност на Андроид</string>
+-		<string name="dalvik">Dalvik / ART кеш</string>
++		<string name="usb_storage">USB памет</string>
++		<string name="android_secure">Android Secure</string>
++		<string name="dalvik">Dalvik / ART Cache</string>
+ 		<!-- This is a rarely used partition on a Micro SD card for a very old app2sd system -->
+ 		<string name="sdext">SD-EXT</string>
+-		<string name="adopted_data">Присъединени данни</string>
++		<string name="adopted_data">Adopted Data</string>
+ 		<string name="adopted_storage">Присъединено хранилище</string>
+ 
+ 		<!-- GUI XML strings -->
+@@ -36,7 +36,7 @@
+ 		<string name="sort_by_size_desc">Размер</string>
+ 		<string name="install_btn">Инсталиране</string>
+ 		<string name="wipe_btn">Изтриване</string>
+-		<string name="backup_btn">Резервни копия</string>
++		<string name="backup_btn">Архиви</string>
+ 		<string name="restore_btn">Възстановяване</string>
+ 		<string name="mount_btn">Монтиране</string>
+ 		<string name="file_manager_btn">Файлове</string>
+@@ -45,11 +45,11 @@
+ 		<string name="copy_log_btn">Копирай лог файловете към SD</string>
+ 		<string name="install_zip_hdr">Инсталиране на ZIP</string>
+ 		<string name="install_zip_btn">Инсталиране на ZIP</string>
+-		<string name="install_image_hdr">Инсталиране на изображение</string>
++		<string name="install_image_hdr">Инсталиране на образ</string>
+ 		<string name="install_image_btn">Инсталиране на изображение</string>
+ 		<string name="install_select_file_hdr">Изберете файл</string>
+ 		<string name="install_select_file_btn">Изберете файл</string>
+-		<string name="adb_sideload_btn">ADB &amp; Sideload</string>
++		<string name="adb_sideload_btn">ADB и Sideload</string>
+ 		<string name="select_storage_hdr">Избери място за съхранение</string>
+ 		<string name="select_storage_btn">Избери място за съхранение</string>
+ 		<string name="queue_hdr">Чакащи за инсталиране</string>
+@@ -59,8 +59,8 @@
+ 		<string name="folder">Директория</string>
+ 		<string name="file">Файл</string>
+ 		<string name="zip_sig_chk">Проверка на ZIP подпис</string>
+-		<string name="inject_twrp_chk">Инжектирай OrangeFox след инсталация</string>
+-		<string name="install_reboot_chk">Рестартирай след завършването на инсталацията</string>
++		<string name="inject_twrp_chk">Добави OrangeFox след инстал.</string>
++		<string name="install_reboot_chk">Рестарт след инсталация</string>
+ 		<string name="options_hdr">Настройки</string>
+ 		<string name="zip_queue">Чакащи за инсталиране</string>
+ 		<string name="install_zip_count_hdr">Инсталиране на файл %tw_zip_index% от %tw_zip_queue_count%</string>
+@@ -102,11 +102,11 @@
+ 		<string name="wipe_sel_confirm">Изтриване на избраните дялове</string>
+ 		<string name="wiping_part">Изтриване на дяловете...</string>
+ 		<string name="wipe_complete">Изтриването завърши</string>
+-		<string name="format_data_hdr">Форматиране на Data</string>
++		<string name="format_data_hdr">Формат Data</string>
+ 		<string name="format_data_btn">Форматиране на Data</string>
+-		<string name="format_data_ptr1">Форматирането на дяла Data ще премахне всички Ваши приложения,</string>
+-		<string name="format_data_ptr2">резервни копия, снимки, видеоклипове, медии и</string>
+-		<string name="format_data_ptr3">ще премахне криптирането на вътрешното хранилище.</string>
++		<string name="format_data_ptr1">Изтриват се ВСИЧКИ приложения,</string>
++		<string name="format_data_ptr2">архиви, снимки, видеа и медии.</string>
++		<string name="format_data_ptr3">Премахва се криптирането на паметта.</string>
+ 		<string name="format_data_adopted">Включително и присъединеното хранилище</string>
+ 		<string name="format_data_undo">Това действие е необратимо.</string>
+ 		<string name="format_data_complete">Форматирането на Data приключи</string>
+@@ -123,7 +123,7 @@
+ 		<string name="part_size">Размер</string>
+ 		<string name="part_used">Използвани</string>
+ 		<string name="part_free">Свободно</string>
+-		<string name="part_backup_size">Размер на резервното копие</string>
++		<string name="part_backup_size">Размер на архива</string>
+ 		<string name="resize_btn">Преоразмери FS</string>
+ 		<string name="resize_confirm">Преоразмери дяла</string>
+ 		<string name="resizing">Преоразмеряване...</string>
+@@ -135,8 +135,8 @@
+ 		<string name="repair_complete">Поправянето завърши</string>
+ 		<string name="swipe_repair">Плъзнете за поправяне</string>
+ 		<string name="change_fs_btn">Смени FS</string>
+-		<string name="change_fs_warn1">Възможно е някои ROMs или ядра да не поддържат</string>
+-		<string name="change_fs_warn2">някои файлови системи. Продължете с повишено внимание!</string>
++		<string name="change_fs_warn1">ROM или ядро може да не поддържа</string>
++		<string name="change_fs_warn2">някои файлови системи. Внимание!</string>
+ 		<string name="change_fs_confirm">Смени FS към</string>
+ 		<string name="formatting">Форматиране...</string>
+ 		<string name="format_complete">Форматирането приключи</string>
+@@ -149,7 +149,7 @@
+ 		<string name="name">Име</string>
+ 		<string name="enable_backup_comp_chk">Активиране на компресиране</string>
+ 		<string name="skip_md5_backup_chk">Пропусни генерирането на MD5 при копията</string>
+-		<string name="disable_backup_space_chk">Деактивирай проверката на свободно пространство преди копиране</string>
++		<string name="disable_backup_space_chk">Без проверка на мястото за архив</string>
+ 		<string name="swipe_backup">Плъзнете пръст, за да създадете резервно копие</string>
+ 		<string name="backup_name_exists">Съществува резервно копие с това име!</string>
+ 		<string name="pass_not_match">Паролите не съвпадат!</string>
+@@ -177,7 +177,7 @@
+ 		<string name="rename_backup_complete">Преименуването на резервното копие приключи</string>
+ 		<string name="swipe_to_rename">Плъзнете пръст, за да преименувате</string>
+ 		<string name="mount_hdr">Монтиране</string>
+-		<string name="mount_sys_ro_chk">Монтиране на системни разделы само за четене</string>
++		<string name="mount_sys_ro_chk">System дялове само за четене</string>
+ 		<string name="erofs_is_ro_fs">EROFS е файлова система само за четене и не може да бъде монтирана в режим за четене/писане!</string>
+ 		<string name="decrypt_data_btn">Дешифрирай Data</string>
+ 		<string name="disable_mtp_btn">Деактивиране на MTP</string>
+@@ -188,34 +188,34 @@
+ 		<string name="usb_stor_mnt2">Не забравяйте да премахнете устройството си</string>
+ 		<string name="usb_stor_mnt3">от вашия компютър, преди да демонтирате!</string>
+ 		<string name="unmount_btn">Демонтиране</string>
+-		<string name="rb_system_btn">System</string>
++		<string name="rb_system_btn">Система</string>
+ 		<string name="rb_poweroff_btn">Изключване</string>
+-		<string name="rb_recovery_btn">Recovery</string>
++		<string name="rb_recovery_btn">Възстановяване</string>
+ 		<string name="rb_bootloader_btn">Bootloader</string>
+ 		<string name="rb_theme">Тема</string>
+ 		<string name="rb_download_btn">Изтегли</string>
+-		<string name="rb_edl_btn">Edl</string>
++		<string name="rb_edl_btn">EDL</string>
+ 		<string name="turning_off">Изключване...</string>
+ 		<string name="swipe_power_off">Плъзнете пръст за изключване</string>
+ 		<string name="sys_ro">Системен дял</string>
+ 		<string name="sys_ro_hdr">Немодифициран системен дял</string>
+-		<string name="sys_rop1">OrangeFox може да остави системния Ви дял</string>
+-		<string name="sys_rop2">непроменен за да улесни</string>
+-		<string name="sys_rop2a">получаването на официални обновления.</string>
+-		<string name="sys_rop3">OrangeFox няма да може да предотврати</string>
+-		<string name="sys_rop4">заменянето на OrangeFox от stock ROM.</string>
++		<string name="sys_rop1">OrangeFox може да запази System</string>
++		<string name="sys_rop2">непроменен, за по-лесно</string>
++		<string name="sys_rop2a">официално обновяване.</string>
++		<string name="sys_rop3">OrangeFox не може да попречи</string>
++		<string name="sys_rop4">на stock ROM да го замени.</string>
+ 		<string name="sys_rop5">ZIP инсталации или ADB операции</string>
+-		<string name="sys_rop6">все още могат да променят системния дял.</string>
+-		<string name="sys_ro_never_show_chk">Никога не показвай това съобщение повече</string>
++		<string name="sys_rop6">все още могат да променят System.</string>
++		<string name="sys_ro_never_show_chk">Не показвай отново този екран</string>
+ 		<string name="sys_ro_keep_ro_btn">Остави Read-Only</string>
+ 		<string name="swipe_allow_mod">Плъзнете пръст за да разрешите модифициране</string>
+ 		<string name="settings_hdr">Настройки</string>
+ 		<string name="settings_cptn">Основни</string>
+-		<string name="use_rmrf_chk">Използвайте rm -rf вместо форматиране</string>
++		<string name="use_rmrf_chk">rm -rf вместо форматиране</string>
+ 		<string name="use24clock_chk">Използвайте 24 часов часовник</string>
+-		<string name="rev_navbar_chk">Обърнато навигационно оформление</string>
+-		<string name="simact_chk">Симулирай действия за тестване на темата</string>
+-		<string name="simfail_chk">Симулиране на грешка за действия</string>
++		<string name="rev_navbar_chk">Обърната навигация</string>
++		<string name="simact_chk">Симулация за тест на темата</string>
++		<string name="simfail_chk">Симулирай грешки при действия</string>
+ 		<string name="sel_tz_list">Часова зона</string>
+ 		<string name="dialog_reset_theme_hdr">Възстанови по подразбиране</string>
+ 		<!-- Translator note: if it does not make sense to translate the locations or if it makes more sense,
+@@ -229,21 +229,21 @@
+ 		<string name="utcm5">(UTC -5) Източно време</string>
+ 		<string name="utcm4">(UTC -4) Атлантическо време</string>
+ 		<string name="utcm3">(UTC -3) Бразилия, Буенос Айрес</string>
+-		<string name="utcm2">(UTC -2) Среден Атлантически океан</string>
+-		<string name="utcm1">(UTC -1) Азорски острови, Кабо Верде</string>
++		<string name="utcm2">(UTC -2) Среден Атлантик</string>
++		<string name="utcm1">(UTC -1) Азори, Кабо Верде</string>
+ 		<string name="utc0">(UTC 0) Лондон, Дъблин, Лисабон</string>
+ 		<string name="utcp1">(UTC +1) Берлин, Брюксел, Париж</string>
+-		<string name="utcp2">(UTC +2) Атина, Истанбул, Южна Африка</string>
++		<string name="utcp2">(UTC +2) Атина, Истанбул, ЮАР</string>
+ 		<string name="utcp3">(UTC +3) Москва, Багдад</string>
+ 		<string name="utcp4">(UTC +4) Абу Даби, Тбилиси, Мускат</string>
+ 		<string name="utcp5">(UTC +5) Екатеринбург, Исламабад</string>
+ 		<string name="utcp6">(UTC +6) Алмати, Дака, Коломбо</string>
+ 		<string name="utcp7">(UTC +7) Банкок, Ханой, Джакарта</string>
+-		<string name="utcp8">(UTC +8) Пекин, Сингапур, Хонг Конг</string>
++		<string name="utcp8">(UTC +8) Пекин, Сингапур, Хонконг</string>
+ 		<string name="utcp9">(UTC +9) Токио, Сеул, Якутск</string>
+-		<string name="utcp10">(UTC +10) Източна Австралия, Гуам</string>
+-		<string name="utcp11">(UTC +11) Владивосток, Соломоновите острови</string>
+-		<string name="utcp12">(UTC +12) Оукланд, Уелингтън, Фиджи</string>
++		<string name="utcp10">(UTC +10) Владивосток, Гуам</string>
++		<string name="utcp11">(UTC +11) Владивосток, Солом. о-ви</string>
++		<string name="utcp12">(UTC +12) Оукл., Уелингтън, Фиджи</string>
+ 		<string name="tz_offset_hdr">Времево Отместване</string>	
+ 		<string name="tz_offset">Отместване</string>
+ 		<string name="sel_tz_offset">Избери отместване (обикновено 0): %tw_time_zone_guioffset%</string>
+@@ -251,7 +251,7 @@
+ 		<string name="tz_offset_15">15</string>
+ 		<string name="tz_offset_30">30</string>
+ 		<string name="tz_offset_45">45</string>
+-		<string name="use_dst_chk">Използвайте лятното часово време (DST)</string>
++		<string name="use_dst_chk">Лятно часово време (DST)</string>
+ 		<string name="curr_tz">Текуща часова зона: %tw_time_zone%</string>
+ 		<string name="curr_tz_s">Текуща часова зона:</string>
+ 		<string name="set_tz_btn">Задайте часова зона</string>
+@@ -265,8 +265,8 @@
+ 		<string name="screen_bright_slider">Яркост: %tw_brightness_pct%%</string>
+ 		<string name="screen_bright_na">Не са налични настройки за яркостта</string>
+ 		<string name="vibration_hdr">Вибрация</string>
+-		<string name="button_vibration_hdr">Вибрацията на бутоните е изключена</string>
+-		<string name="kb_vibration_hdr">Вибрацията на клавиатурата е изключена</string>
++		<string name="button_vibration_hdr">Без вибрация на бутоните</string>
++		<string name="kb_vibration_hdr">Без вибрация на клавиатурата</string>
+ 		<string name="act_vibration_hdr">Вibration на действие е изключен</string>
+ 		<string name="button_vibration">Вибрация на бутоните:</string>
+ 		<string name="kb_vibration">Вибрация на клавиатурата:</string>
+@@ -330,7 +330,7 @@
+ 		<string name="sel_encrypt_backup">Избрахте криптирано резервно копие.</string>
+ 		<string name="decrypt_data_enter_note1">Моля, въведете паролата или</string>
+ 		<string name="decrypt_data_enter_note1a">Моля, въведете фигурата или</string>
+-		<string name="decrypt_data_enter_note2">натиснете бутона назад, за да отмените.</string>
++		<string name="decrypt_data_enter_note2">Натиснете Назад за отказ.</string>
+ 		<string name="decrypt_data_enter_pass">Въведете парола</string>
+ 		<string name="decrypt_data_failed_pattern">Грешна фигура!</string>
+ 		<string name="decrypt_try_again">Моля опитайте отново.</string>
+@@ -345,10 +345,10 @@
+ 		<string name="sideload_usage">Използване: adb sideload filename.zip</string>
+ 		<string name="sideload_complete">ADB Sideload завърши</string>
+ 		<string name="fix_contexts_hdr">Поправи контексти</string>
+-		<string name="fix_contexts_confirm">Поправи SELinux контексти</string>
+-		<string name="fix_contexts_note1">Забележка: Поправянето на контексти е рядко нужно.</string>
+-		<string name="fix_contexts_note2">Поправянето на SELinux контексти може да накара</string>
+-		<string name="fix_contexts_note3">устройството ви да не се стартира правилно.</string>
++		<string name="fix_contexts_confirm">SELinux контексти</string>
++		<string name="fix_contexts_note1">Поправката на контексти е рядка.</string>
++		<string name="fix_contexts_note2">Поправката на SELinux контексти</string>
++		<string name="fix_contexts_note3">може да попречи на стартирането.</string>
+ 		<string name="swipe_to_fix_contexts">Плъзнете за поправяне на контекстите</string>
+ 		<string name="fixing_contexts">Поправяне на контексти...</string>
+ 		<string name="fix_contexts_complete">Поправянето на контекстите завърши</string>
+@@ -357,10 +357,10 @@
+ 		<string name="ok_btn">ОК</string>
+ 		<string name="install_twrp_ramdisk">Инсталиране на Recovery Ramdisk</string>
+ 		<string name="install_kernel">Инсталиране на ядрото</string>
+-		<string name="repack_backup_first">Първо запазете съществуващия образ</string>
++		<string name="repack_backup_first">Първо архивирай стария образ</string>
+ 		<string name="installing">Инсталиране...</string>
+ 		<string name="install_complete">Инсталацията приключи</string>
+-		<string name="decrypt_users">Дешифриране на потребители</string>
++		<string name="decrypt_users">Декриптиране</string>
+ 		<string name="backup_storage_undecrypt_warning">Резервното копие не включва някои файлове на потребител {1}, защото потребителят не е дешифриран.</string>
+ 		<string name="decrypting_user_fbe">Опит за дешифриране на FBE за потребител {1}...</string>
+ 		<string name="decrypt_user_success_fbe">Потребител {1} дешифриран успешно</string>
+@@ -566,7 +566,7 @@
+ 		<string name="sel_color">Изберете цвят</string>
+ 		<string name="s_color">Цвят</string>
+ 		<string name="current_color">Файлова система:</string>
+-		<string name="show_cpu_temp_bar">Покажи температурата на процесора</string>
++		<string name="show_cpu_temp_bar">Температура на процесора</string>
+ 		<string name="ts_inform">Информация</string>
+ 		<string name="sel_splash_png">Изберете Splash PNG</string>
+ 		<string name="swipe_to_install">Плъзнетепръст, за да инсталирате</string>
+@@ -586,7 +586,7 @@
+ 		<string name="dialog_offset_note">Изберете стойността на отместването</string>
+ 		<string name="queue_no">#</string>
+ 		<string name="options_cptn">Настройки</string>
+-		<string name="flash_img_confirm">Флашване на образ на файл</string>
++		<string name="flash_img_confirm">Флашване на образ</string>
+ 		<string name="also_wipes">Изтрива също</string>
+ 		<string name="confirm_wipe_cptn">Потвърдете изтриването</string>
+ 		<string name="storage_cptn">Хранилище</string>
+@@ -625,8 +625,8 @@
+ 		
+ 		<string name="bkp_date">Добави дата</string>
+ 		<string name="bkp_gen">Генериране на име на резервна копия</string>
+-		<string name="bkp_gen_whilebkp">Генериране на име на резервна копия по време на съхранение</string>
+-		<string name="bkp_quick">Бързо съхранение</string>
++		<string name="bkp_gen_whilebkp">Възстанови името по подразбиране</string>
++		<string name="bkp_quick">Бърз архив</string>
+ 		<string name="bkp_clear">Изчисти</string>
+ 		
+ 		<string name="language_cptn">Език</string>
+@@ -652,11 +652,11 @@
+ 		<string name="settings_backup_name_auto_hide">По време на съхранение</string>
+ 		
+ 		<string name="update_btn">Актуализирай</string>
+-		<string name="include_kernel_log">Включително и лог файловете на кернела</string>
++		<string name="include_kernel_log">Включи лог на ядрото</string>
+ 		<string name="include_logcat">Включи Logcat</string>
+ 		
+ 		<string name="fm_books">Любими папки</string>
+-		<string name="fm_books_desc">Дълго натискане за редактиране на този списък</string>
++		<string name="fm_books_desc">Задръжте за редакция на списъка</string>
+ 		<string name="fm_books_edit">Редактирай този списък...</string>
+ 		<string name="fm_books_desc_edit">Дълго натискане за изтриване на елемент</string>
+ 		<string name="fm_books_empty">(Празно)</string>
+@@ -670,12 +670,12 @@
+ 		<string name="no_os_title">Сигурни ли сте?</string>
+ 		<string name="no_os_subtitle">Системният раздел е празен</string>
+ 		
+-		<string name="no_os1">Няма инсталирана операционна система! Сигнури ли сте, че</string>
++		<string name="no_os1">Няма инсталирана ОС! Сигурни ли сте, че</string>
+ 		<string name="no_osrb">искате да рестартирате?</string>
+ 		<string name="no_ospo">искате да изключите?</string>
+-		<string name="no_osrb_recovery">искате да рестартирате в режим на възстановяване?</string>
+-		<string name="no_osrb_boot">искате да рестартирате в режим на зареждане?</string>
+-		<string name="no_osrb_down">искате да рестартирате в режим на EDL?</string>
++		<string name="no_osrb_recovery">искате да рестартирате в Recovery?</string>
++		<string name="no_osrb_boot">искате да рестартирате в Bootloader?</string>
++		<string name="no_osrb_down">искате да рестартирате в Download?</string>
+ 		<string name="no_osrb_edl">искате да рестартирате в режим на EDL?</string>
+ 		
+ 		<string name="areb_confirm">Диалог за потвърждение на рестартиране</string>
+@@ -685,14 +685,14 @@
+ 		
+ 		<string name="areb_off">Изключено</string>
+ 		
+-		<string name="restoredialog_readonly">Никога да не показваш диалог за монтиране на системния раздел само за четене</string>
++		<string name="restoredialog_readonly">Без диалог за System само за четене</string>
+ 		
+ 		<string name="offset_wrong">Грешно отместване!</string>
+ 
+ 		<string name="new_key">Използвай нов стил за клавиатурата</string>
+ 		
+ 		<string name="bkp_nametitle">Име на резервна копия</string>
+-		<string name="bkp_namesub">Въведи или генерирай име на резервна копия</string>
++		<string name="bkp_namesub">Въведи или генерирай име на архив</string>
+ 		
+ 		<string name="goto_storage">Хранилище</string>
+ 		
+@@ -729,9 +729,9 @@
+ 		<string name="autostorage">Хранилище</string>
+ 		<string name="install_reboot">Рестартиране след %tw_sleep% секунди</string>
+ 		<string name="cancel_reboot_btn">Отмени рестартирането</string>
+-		<string name="skip_digest_backup_chk" version="2">Пропусни генерирането на Digest по време на съхранение</string>
++		<string name="skip_digest_backup_chk" version="2">Без Digest при архивиране</string>
+ 		<string name="restore_digest_chk" version="2">Включи проверка на Digest за резервните копия</string>
+-		<string name="restore_enable_digest_chk" version="2">Включи проверка на Digest за резервните копия</string>
++		<string name="restore_enable_digest_chk" version="2">Проверявай Digest на архивите</string>
+ 		<string name="decrypt_data_vold_os_missing">Липсват файлове, необходими за декриптиране на vold: {1}</string>
+ 		<string name="generating_digest1" version="2">Генериране на Digest</string>
+ 		<string name="generating_digest2" version="2"> * Генериране на Digest...</string>
+@@ -752,7 +752,7 @@
+ 		<string name="digest_fail" version="2">Digest не съвпада</string>
+ 		<string name="digest_match" version="2">Digest съвпада</string>
+ 		<string name="password">Парола</string>
+-		<string name="boot_slot">Boot Slot</string>
++		<string name="boot_slot">Слот за зареждане</string>
+ 		<string name="boot_slot_a">СЛОТ A</string>
+ 		<string name="boot_slot_use_a">ПРЕМИНАВАНЕ КЪМ SLOT A</string>
+ 		<string name="boot_slot_b">СЛОТ B</string>
+@@ -769,14 +769,14 @@
+ 		<string name="sha2_chk">Използвай SHA2 за хеширане</string>
+ 		<string name="disabled">Изключено</string>
+ 		<string name="enabled">Включено</string>
+-		<string name="keep_storage_data">Пропусни изтриването при възстановяване на Storage</string>
++		<string name="keep_storage_data">Без wipe при Restore на паметта</string>
+ 		<string name="zip_compatible_err">Грешка при съвместимост на Zip Treble!</string>
+ 
+-		<string name="unmount_sys_install">Демонтирай System преди инсталиране на ZIP</string>
++		<string name="unmount_sys_install">Демонтирай System преди ZIP</string>
+ 		<string name="unmount_system">Демонтиране на System...</string>
+ 		<string name="unmount_system_err">Неуспешно демонтиране на System</string>		
+ 
+-		<string name="unmount_vendor_install">Демонтирай Vendor преди инсталиране на ZIP</string>
++		<string name="unmount_vendor_install">Демонтирай Vendor преди ZIP</string>
+ 		<string name="unmount_vendor">Демонтиране на Vendor...</string>
+ 		<string name="unmount_vendor_err">Неуспешно демонтиране на Vendor</string>	
+ 			
+@@ -831,9 +831,9 @@
+ 		<string name="repack">Опаковане</string>
+ 
+ 		<string name="fox_save_load_aromafm_config_chk">Запази/зареди настройки на AromaFM</string>
+-		<string name="search_help">Търсене на файлове и папки...</string>
++		<string name="search_help">Търсене…</string>
+ 		
+-		<string name="reboot_to_take_effect">Рестартирайте за влизане в сила на промените</string>
++		<string name="reboot_to_take_effect">Рестартирайте за прилагане</string>
+ 		<string name="fox_modules_hdr">Fox добавки</string>
+ 		<string name="fox_modules_inst">Инсталиране на добавка</string>
+ 		<string name="backup_short_hdr">Нов архив</string>
+@@ -846,14 +846,14 @@
+ 		<string name="module_of_set">Архивирай настройки на OrangeFox</string>
+ 		<string name="module_cam">Активирай Camera2API</string>
+ 		<string name="module_pass">Премахване на парола</string>
+-		<string name="module_remove_survival">Премахни всички скриптове за оцеляване</string>
++		<string name="module_remove_survival">Премахни всички survival скриптове</string>
+ 		<string name="fox_files_not_exist_1">Файлът не съществува!</string>
+ 		<string name="fox_files_not_exist_2">Моля, рефлашвайте recovery</string>
+ 		<string name="fox_files_not_exist_3">използвайки инсталационния zip.</string>
+ 
+ 		<!-- Customization -->
+-		<string name="cust_new_ota_screen">Показване на по-малко детайли докато качвате OTA ъпдейти</string>
+-		<string name="fm_icons_simple">Направете файловете икони по-големи</string>
++		<string name="cust_new_ota_screen">Съкратен изглед при OTA</string>
++		<string name="fm_icons_simple">По-големи икони</string>
+ 		<string name="theme_engine_update">Приложете промените и презаредете?</string>
+ 		<string name="theme_engine_reset">Нулиране на темата и презареждане?</string>
+ 		<string name="apply_btn">Приложи</string>
+@@ -864,7 +864,7 @@
+ 		<string name="font_big">Голям</string>
+ 		<string name="font_size">Размер на шрифта</string>
+ 		<string name="cust_autoapply">Приложи темата без потвърждаване</string>
+-		<string name="cust_expand_list">Разгъвани на списъците автоматично</string>
++		<string name="cust_expand_list">Автоматично разгъвай списъци</string>
+ 		
+ 		<string name="status_battery_style">Стил на батерията</string>
+ 		<string name="status_battery_circle">Кръг</string>
+@@ -886,7 +886,7 @@
+ 		<string name="keyboard_title">Клавиатура</string>
+ 		<string name="keyboard_newstyle">Освежен стил</string>
+ 		<string name="keyboard_nums">Ред с числа</string>
+-		<string name="key_swipe">Плъзнете по клавиатурата, за да изтриете всичко</string>
++		<string name="key_swipe">Плъзни по клавиатурата: изтрий всичко</string>
+ 		<!-- Lockscreen -->
+ 		<string name="lockscreen_unlock">Отключи</string>
+ 		<string name="lockscreen_title">Екран за заключване</string>
+@@ -894,8 +894,8 @@
+ 		<string name="lockscreen_clock">Часовик</string>
+ 		<string name="lockscreen_icon">Икона</string>
+ 		<string name="lockscreen_btn">Замени плъзгача с бутон</string>
+-		<string name="lockscreen_info">Покажи информация за батерията и процесора</string>
+-		<string name="lockscreen_quicklock">Потапянето на иконата за заключване заключва екрана</string>
++		<string name="lockscreen_info">Данни за батерията и процесора</string>
++		<string name="lockscreen_quicklock">Заключвай с иконата на катинар</string>
+ 
+ 		<!-- OTA working page -->
+ 		<string name="ota_console_title">Инсталиране на OTA...</string>
+@@ -912,28 +912,28 @@
+ 		
+ 		<string name="locked_info_1">Recovery е защитен срещу</string>
+ 		<string name="locked_info_2">неоторизиран достъп.</string>
+-		<string name="locked_info_3">За да използвате основните функции на recovery</string>
+-		<string name="locked_info_4">първо трябва да въведете паролата си.</string>
+-		<string name="locked_info_4_gk">първо трябва да начертаете ключа си за жест.</string>
++		<string name="locked_info_3">За основните функции на Recovery</string>
++		<string name="locked_info_4">първо въведете паролата си.</string>
++		<string name="locked_info_4_gk">първо начертайте фигурата си.</string>
+ 		
+ 		<string name="new_pass_info_1">Въведете нова парола, за да</string>
+-		<string name="new_pass_info_1_gk">Начертайте нов ключ за жест, за да защитите</string>
++		<string name="new_pass_info_1_gk">Начертайте фигура, за да защитите</string>
+ 		<string name="new_pass_info_2">OrangeFox срещу неоторизиран</string>
+ 		<string name="new_pass_info_3">достъп.</string>
+-		<string name="new_pass_info_4">Трябва да въведете паролата си два пъти.</string>
+-		<string name="new_pass_info_4_gk">Трябва да начертаете ключа за жест два пъти.</string>
++		<string name="new_pass_info_4">Въведете паролата два пъти.</string>
++		<string name="new_pass_info_4_gk">Начертайте фигурата два пъти.</string>
+ 		<string name="new_pass_info_4_2">Въведете паролата си отново.</string>
+ 		<string name="new_pass_info_4_2_gk">Начертайте ключа за жест отново.</string>
+ 		
+-		<string name="pass_page_block">Текущ метод за блокиране</string>
+-		<string name="pass_page_block_inf1">Можете да спите по-спокойно, знаяйки</string>
++		<string name="pass_page_block">Метод за заключване</string>
++		<string name="pass_page_block_inf1">Спете спокойно,</string>
+ 		<string name="pass_page_block_inf2">че сте защитен.</string>
+ 		<string name="pass_page_select">Изберете тип парола</string>
+ 		
+ 		<!-- Utilities -->
+ 		<string name="more">Още...</string>
+ 		<string name="hide">Скрий</string>
+-		<string name="part_menu_hdr">Управление на разделението</string>
++		<string name="part_menu_hdr">Редактор на дялове</string>
+ 		<string name="run_adb_startup">Стартирай ADB при стартиране</string>
+ 
+ 		<!-- Root modules manager -->
+@@ -942,12 +942,12 @@
+ 		<string name="mm_modules">Модули</string>
+ 		<string name="mm_ver">Версия на Magisk</string>
+ 		<string name="mm_mod_ver">Версия на модула</string>
+-		<string name="mm_remove">Премахни модула при следващото стартиране</string>
+-		<string name="mm_remove_hint">Рестартирайте за влизане в сила на промените</string>
++		<string name="mm_remove">Премахни модула при рестарт</string>
++		<string name="mm_remove_hint">Рестартирайте за прилагане</string>
+ 		<string name="mm_remove_reboot">Рестарт</string>
+ 		<string name="magisk_not_found">Magisk не е открит!</string>
+ 		<string name="magisk_not_found_1">Искате ли да отидете в Fox Addons</string>
+-		<string name="magisk_not_found_2">и да инсталирате предварително построен Magisk?</string>
++		<string name="magisk_not_found_2">и да инсталирате готовия Magisk?</string>
+ 		<string name="magisk_not_found_3"/>
+ 
+ 		<!-- APatch / KernelSU modules -->
+@@ -972,7 +972,7 @@
+ 		<string name="abt_maintainer">Поддържащ</string>
+ 		<string name="abt_fd">Създател и дизайнер на темата</string>
+ 		<string name="abt_bork">CEO, Сайт &amp; UI</string>
+-		<string name="abt_dj">Система за изграждане, легендарен поддържащ</string>
++		<string name="abt_dj">Build система, легендарен maintainer</string>
+ 		<string name="abt_front">Frontend разработчик</string>
+ 		<string name="abt_back">Backend разработчик</string>
+ 		<string name="abt_device">Устройство</string>
+@@ -980,7 +980,7 @@
+ 		<string name="build_type">Тип на изграждането</string>
+ 		<string name="abt_credits">Заслуги</string>
+ 		<string name="abt_trans">Преводачи</string>
+-		<string name="abt_changes">Списък с промените</string>
++		<string name="abt_changes">Промени</string>
+ 		<string name="abt_main_shrt">Поддържащ</string>
+ 		<string name="welcome_msg">Добре дошли в OrangeFox!</string>
+ 		<string name="welcome_msg2"><!-- If welcome message is too big in your lang, use this string --></string>
+@@ -1024,16 +1024,16 @@
+ 		
+ 		<!-- Files -->
+ 		<string name="files_show_hidden">Покажи скрити файловe</string>
+-		<string name="files_auto_open">Автоматично определяне на типа на файла</string>
++		<string name="files_auto_open">Авторазпознаване на файлове</string>
+ 		<string name="file_read">Четене на файл: {1}</string>
+ 		<string name="file_read_error">Не може да се отвори файлът!</string>
+ 		<string name="file_read_error_size">Файлът е по-голям от 1.5MB!</string>
+ 		<string name="file_read_error_bin">Не може да се прочете бинарен файл!</string>
+ 		<string name="subs_wipe">Изтриване на Substratum Оверлеи</string>
+-		<string name="sort_ex_all">Всички файлове</string>
+-		<string name="sort_ex_img">IMG файловe</string>
+-		<string name="sort_ex_zip">ZIP файловe</string>
+-		<string name="aroma_help">Натиснете отново, за да стартирате AromaFM...</string>
++		<string name="sort_ex_all">Всички</string>
++		<string name="sort_ex_img">IMG</string>
++		<string name="sort_ex_zip">ZIP</string>
++		<string name="aroma_help">Натиснете пак за AromaFM…</string>
+ 
+ 		<!-- this error will shown when recovery cannot create backup folder
+ 		 -->
+@@ -1042,7 +1042,7 @@
+ 
+ 		<!-- App mgr -->
+ 		<string name="appmgr_apps">Приложения</string>
+-		<string name="appmgr_title">Мениджър на приложенията</string>
++		<string name="appmgr_title">Приложения</string>
+ 
+ 		<!-- performance -->
+ 		<string name="perf_title">Производителност</string>
+@@ -1056,16 +1056,16 @@
+ 		<string name="fox_boot_fastcharge">Принудително бързо зареждане</string>
+ 
+ 		<!-- OTA -->
+-		<string name="fox_ota_msg_ready">Готови сте да получавате актуализации!</string>
+-		<string name="fox_ota_msg_custom">Активиран режим на потребителски ROM</string>
++		<string name="fox_ota_msg_ready">Готово за обновления!</string>
++		<string name="fox_ota_msg_custom">Режим за custom ROM</string>
+ 		<string name="fox_ota_msg_reflash">Моля, инсталирайте пълния ROM!</string>
+-		<string name="fox_advanced_stock_recovery">Агресивно деактивиране на стандартно възстановяване</string>
++		<string name="fox_advanced_stock_recovery">Строго блокирай stock recovery</string>
+ 		<string name="fox_support_miui_ota_chk">Поддържане на OTA</string>
+-		<string name="fox_include_system_survival_chk">Включване на система в OTA оцеляване</string>
+-		<string name="fox_verify_incremental_ota_signature_chk">Проверка на подписа на инкрементално OTA</string>
++		<string name="fox_include_system_survival_chk">Включи System в OTA архив</string>
++		<string name="fox_verify_incremental_ota_signature_chk">Подпис на incremental OTA</string>
+ 		<string name="fox_dmverity_chk">Деактивиране на DM-Verity</string>
+-		<string name="fox_forced_encryption_chk">Деактивиране на принудително криптиране</string>
+-		<string name="FOX_DISABLE_OTA_AUTO_REBOOT_chk">Предотвратяване на автоматично рестартиране след инсталиране на OTA</string>
++		<string name="fox_forced_encryption_chk">Без принудително криптиране</string>
++		<string name="FOX_DISABLE_OTA_AUTO_REBOOT_chk">Без рестарт след OTA</string>
+ 		<string name="of_ota_reboot_disabled">Актуализацията на OTA приключи. Вие деактивирахте автоматичното рестартиране. Връщане на контрола към вас.</string>
+ 
+ 		<!-- Wipe format moved -->
+@@ -1078,9 +1078,9 @@
+ 		<string name="gst_back">Жест назад</string>
+ 		<string name="gst_back_left">Отляво</string>
+ 		<string name="gst_back_right">Отдясно</string>
+-		<string name="gst_console_enable">Плъзнете от лентата с статус за да отворите конзолата</string>
++		<string name="gst_console_enable">Плъзни от статус лентата: конзола</string>
+ 		<string name="gst_navbar_error">Някои настройки са скрити.</string>
+-		<string name="gst_navbar_error_2">Деактивирайте жестовете, за да ги видите.</string>
++		<string name="gst_navbar_error_2">Изключете жестовете, за да се видят.</string>
+ 
+ 		<string name="in">в</string>
+ 		<string name="con_digest_start">[СЪЗДАВАНЕ НА ДИГЕСТ ЗАПОЧНАТО]</string>
+@@ -1094,16 +1094,16 @@
+ 		<string name="file_progress_v2">%llu/%llu файла,</string>
+ 		<string name="size_progress_v2">%llu/%llu MB (%i%%)</string>
+ 
+-		<string name="navpan_new_design">Нов дизайн на навигационния панел</string>
+-		<string name="full_partition_list">Показване на допълнителни партиции за резервно копие</string>
++		<string name="navpan_new_design">Нов навигационен панел</string>
++		<string name="full_partition_list">Още дялове за архивиране</string>
+ 
+ 		<string name="data_decrypted_reload">Успешно декриптирано!</string>
+ 
+ 		<string name="install_queue_magisk_btn">Добавяне на Magisk</string>
+ 		<string name="hint_ffiles_missing">Згубили ли сте нещо?</string>
+-		<string name="hint_ffiles_missing1">Добавки на Fox не са налични</string>
+-		<string name="hint_ffiles_missing2">OrangeFox не може да достъпи своите файлове.</string>
+-		<string name="hint_ffiles_missing3">Опитайте да монтирате /data или да преинсталирате</string>
++		<string name="hint_ffiles_missing1">Липсват Fox Addons</string>
++		<string name="hint_ffiles_missing2">Няма достъп до файловете на Fox.</string>
++		<string name="hint_ffiles_missing3">Монтирайте /data или преинсталирайте</string>
+ 		<string name="hint_ffiles_missing4">OrangeFox, ако /data е изтрито.</string>
+ 		<string name="hint_ffiles_missing5"><!-- Use this line if this hint is too big in your language --></string>
+ 		<string name="hide_btn">Скриване на подсказка</string>
+@@ -1114,8 +1114,8 @@
+ 		<string name="navbar_style_line">Линия</string>
+ 		<string name="accent_in_titles">Цвят на акцентен текст в заглавието</string>
+ 
+-		<string name="backup_quick_info1">Тези партиции ще бъдат избрани</string>
+-		<string name="backup_quick_info2">след натискане на бутона "Бързо резервно копие"</string>
++		<string name="backup_quick_info1">Тези дялове се избират</string>
++		<string name="backup_quick_info2">при натискане на „Бърз архив“.</string>
+ 		<string name="mbyte">MB</string>
+ 		<string name="mbytesec">MB/s</string>
+ 		<string name="backup_av_files">Файл</string>
+@@ -1123,9 +1123,9 @@
+ 		<string name="backup_exp_size">Очакван размер</string>
+ 		<string name="time_minute">мин.</string>
+ 		<string name="backup_av">Средно време</string>
+-		<string name="backup_av1">Искате ли да нулирате стойностите на скоростта</string>
+-		<string name="backup_av2">до стандартни? Средно време</string>
+-		<string name="backup_av3">прогнозите ще бъдат по-малко точни.</string>
++		<string name="backup_av1">Нулиране на скоростите</string>
++		<string name="backup_av2">до стандартни? Прогнозите за</string>
++		<string name="backup_av3">времето ще са по-неточни.</string>
+ 
+ 		<string name="cust_line_white">Използвай бяла линия</string>
+ 		<string name="cust_line_gray">Използвай сива линия</string>
+@@ -1169,7 +1169,7 @@
+ 
+ 		<string name="tap_to_generate">Докоснете тук, за да изчислите</string>
+ 		<string name="calc_checksum">Изчисляване...</string>
+-		<string name="cant_access_data">Не може да се получи достъп до данните. Монтирайте раздела с данните ръчно.</string>
++		<string name="cant_access_data">Няма достъп до Data. Монтирайте дяла ръчно.</string>
+ 
+ 		<string name="backup_pass_wait">Промяна на паролата...</string>
+ 		<string name="pass_encrypt_error1">Не можете да промените паролата</string>
+@@ -1183,21 +1183,21 @@
+ 		<string name="img_select_type">Изберете типа изображението</string>
+ 		<string name="repack_overwrite_warning">Ако устройството е било претходно рутирано, рут достъпът е бил презаписан и трябва да бъде преинсталиран.</string>		
+ 
+-		<string name="repack_backup_first">Създайте резервно копие на съществуващия образ първо</string>
++		<string name="repack_backup_first">Първо архивирай стария образ</string>
+ 
+ 		<string name="unpack_error">Грешка при разопаковане на образа.</string>
+ 		<string name="repack_error">Грешка при повторно опаковане на образа.</string>
+ 		<string name="unpacking_image">Разопаковане на {1}...</string>
+ 		<string name="repacking_image">Повторно опаковане на {1}...</string>
+ 		
+-		<string name="fix_recovery_loop">Корекция на цикъла на повторно стартиране на възстановителния режим</string>
++		<string name="fix_recovery_loop">Поправка на Recovery bootloop</string>
+ 		<string name="fixing_recovery_loop">Корекция на цикъла на повторно стартиране на възстановителния режим...</string>
+ 		<string name="fix_recovery_loop_complete">Корекция на цикъла на повторно стартиране на възстановителния режим завършена</string>
+ 		<string name="fixing_recovery_loop_patch">Патчване на ядрото...</string>
+ 		<string name="fix_recovery_loop_patch_error">Грешка при патчване на ядрото.</string>
+-		<string name="try_app">Опитайте нашето приложение!</string>
+-		<string name="try_app_2">Проверете за актуализации на възстановителния режим чрез нашето</string>
+-		<string name="try_app_3">ново приложение! </string>
++		<string name="try_app">Нашето приложение</string>
++		<string name="try_app_2">Проверете за обновления чрез</string>
++		<string name="try_app_3">новото ни приложение!</string>
+ 		<string name="try_app_4">Линк за изтегляне:</string>
+ 		<string name="try_app_5">https://app.orangefox.tech</string>
+ 		<string name="fm_edit_file">Редактиране на файл в nano</string>
+@@ -1232,7 +1232,7 @@
+ 		<string name="unmapping_super_devices">Премахване на супер устройства...</string>
+ 		<string name="unmap_super_devices_complete">Всички супер устройства са премахнати</string>
+ 
+-		<string name="auto_reflashtwrp_chk">Преинсталирайте OrangeFox след инсталиране на ROM</string>
++		<string name="auto_reflashtwrp_chk">Флашни пак OrangeFox след ROM</string>
+ 		<string name="modified_ramdisk_error">файловете на ramdisk са били модифицирани, не може да се създаде ramdisk за инсталиране. fastboot boot OrangeFox и опитайте този вариант отново или се върнете към Файлове и инсталирайте img файла като Recovery Ramdisk, използвайки бутона Инсталиране на Ramdisk.</string>
+ 		<string name="create_ramdisk_error">грешка при създаване на ramdisk за инсталиране.</string>
+ 		<string name="reflash_twrp">Инсталиране на текущия OrangeFox</string>
+@@ -1247,10 +1247,20 @@
+ 		<string name="disable_avb2_success_msg">Деактивиране на vbmeta AVB2.0: обработка на '{1}' успешна.</string>
+ 		<string name="disable_avb2_fail_msg">Деактивиране на vbmeta AVB2.0: обработка на '{1}' неуспешна!</string>
+ 
+-		<string name="enable_hw_control">Контрол на хардуера чрез графичен интерфейс</string>
+-		<string name="enable_hw_control_1">Това ще позволи навигация през</string>
+-		<string name="enable_hw_control_2">интерфейса с помощта на хардуерните</string>
+-		<string name="enable_hw_control_3">бутони за контрол на звука и включване/изключване.</string>
+-		<string name="enable_hw_control_4">Жестовете ще бъдат деактивирани. Продължаваме ли?</string>
+-	</resources>
++		<string name="enable_hw_control">Управление с бутони</string>
++		<string name="enable_hw_control_1">Това позволява навигация</string>
++		<string name="enable_hw_control_2">в интерфейса с бутоните</string>
++		<string name="enable_hw_control_3">за звук и включване.</string>
++		<string name="enable_hw_control_4">Без жестове. Продължаваме ли?</string>
++			<string name="remove_factory_reset_protection">Премахване на FRP</string>
++		<string name="kbyte">KB</string>
++		<string name="theme_fox_style">Стилове на OrangeFox</string>
++		<string name="theme_custom_style">Класически теми</string>
++		<string name="brand_theme_no_accents">Фирмени теми без цветови акценти</string>
++		<string name="listbox_group_main">Основни</string>
++		<string name="listbox_group_static_part">Статични дялове</string>
++		<string name="listbox_group_dynamic_part">Динамични дялове</string>
++		<string name="listbox_group_additions">Допълнения</string>
++		<string name="partitions_management">Управление на дяловете</string>
++</resources>
+ </language>
+diff --git a/minuitwrp/events.cpp b/minuitwrp/events.cpp
+index c635884..dd152b9 100644
+--- a/minuitwrp/events.cpp
++++ b/minuitwrp/events.cpp
+@@ -260,6 +260,8 @@ static int vk_init(struct ev *e)
+ #endif
+ #endif
+ 
++    // Ambient sensors are not recovery navigation inputs.
++    if (strcmp(e->deviceName, "light") == 0 || strcmp(e->deviceName, "proximity") == 0) e->ignored = 1;
+     strcat(vk_path, e->deviceName);
+ 
+     // Some devices split the keys from the touchscreen
+diff --git a/mtp/ffs/MtpFfsHandle.cpp b/mtp/ffs/MtpFfsHandle.cpp
+index dd5355a..f0341ed 100644
+--- a/mtp/ffs/MtpFfsHandle.cpp
++++ b/mtp/ffs/MtpFfsHandle.cpp
+@@ -268,8 +268,11 @@ int MtpFfsHandle::handleControlRequest(const struct usb_ctrlrequest *setup) {
+ }
+ 
+ int MtpFfsHandle::start(bool ptp) {
+-	if (!openEndpoints(ptp))
+-		return -1;
++    for (int attempt = 0; !openEndpoints(ptp); ++attempt) {
++        closeEndpoints();
++        if (attempt >= 19) return -1;
++        usleep(50000);
++    }
+ 
+ 	for (unsigned i = 0; i < NUM_IO_BUFS; i++) {
+ 		mIobuf[i].bufs.resize(MAX_FILE_CHUNK_SIZE);
+diff --git a/orangefox.mk b/orangefox.mk
+index af2cb28..750ddf2 100644
+--- a/orangefox.mk
++++ b/orangefox.mk
+@@ -903,6 +903,9 @@ ifeq ($(OF_BLOCK_OPERATIONS_AFTER_ROM_FLASH),1)
+ endif
+ 
+ # GUI double-tap-to-wake for devices with screen blanking off
++ifeq ($(FOX_BUILD_DEVICE),kuntao)
++    LOCAL_CFLAGS += -DP2_KUNTAO_UI
++endif
+ ifeq ($(FOX_NO_BLANK_DT2W),1)
+     ifneq ($(TW_NO_SCREEN_BLANK),true)
+         $(error 'FOX_NO_BLANK_DT2W' requires 'TW_NO_SCREEN_BLANK := true')
+diff --git a/partitionmanager.cpp b/partitionmanager.cpp
+index e0fb859..73d5fd1 100755
+--- a/partitionmanager.cpp
++++ b/partitionmanager.cpp
+@@ -3112,6 +3112,18 @@ TWPartition *TWPartitionManager::Get_Default_Storage_Partition()
+ 	return res;
+ }
+ 
++// Wait for init's real configfs unbind before selecting a new composition.
++static bool p2_wait_usb_none() {
++    char state[PROPERTY_VALUE_MAX];
++    for (int i = 0; i < 200; ++i) {
++        property_get("sys.usb.state", state, "");
++        if (strcmp(state, "none") == 0) return true;
++        usleep(20000);
++    }
++    LOGERR("USB: timed out waiting for none\n");
++    return false;
++}
++
+ bool TWPartitionManager::Enable_MTP(void) {
+ #ifdef TW_HAS_MTP
+ 	if (mtppid) {
+@@ -3129,17 +3141,20 @@ bool TWPartitionManager::Enable_MTP(void) {
+ 	char old_value[PROPERTY_VALUE_MAX];
+ 	property_get("sys.usb.config", old_value, "");
+ 	if (strcmp(old_value, "mtp,adb") != 0) {
+-		char vendor[PROPERTY_VALUE_MAX];
+-		char product[PROPERTY_VALUE_MAX];
+-		property_set("sys.usb.config", "none");
+-		property_get("usb.vendor", vendor, "18D1");
+-		property_get("usb.product.mtpadb", product, "4EE2");
+-		string vendorstr = vendor;
+-		string productstr = product;
+-		TWFunc::write_to_file("/sys/class/android_usb/android0/idVendor", vendorstr);
+-		TWFunc::write_to_file("/sys/class/android_usb/android0/idProduct", productstr);
+-		property_set("sys.usb.config", "mtp,adb");
+-	}
++        char configfs[PROPERTY_VALUE_MAX];
++        property_get("sys.usb.configfs", configfs, "0");
++        property_set("sys.usb.config", "none");
++        if (strcmp(configfs, "1") == 0) {
++            if (!p2_wait_usb_none()) { close(mtppipe[0]); close(mtppipe[1]); return false; }
++        } else {
++            char vendor[PROPERTY_VALUE_MAX], product[PROPERTY_VALUE_MAX];
++            property_get("usb.vendor", vendor, "18D1");
++            property_get("usb.product.mtpadb", product, "4EE2");
++            TWFunc::write_to_file("/sys/class/android_usb/android0/idVendor", vendor);
++            TWFunc::write_to_file("/sys/class/android_usb/android0/idProduct", product);
++        }
++        property_set("sys.usb.config", "mtp,adb");
++    }
+ 	/* To enable MTP debug, use the twrp command line feature:
+ 	 * twrp set tw_mtp_debug 1
+ 	 */
+@@ -3185,25 +3200,28 @@ bool TWPartitionManager::Disable_MTP(void) {
+ 	property_set("sys.usb.ffs.mtp.ready", "0");
+ 	property_get("sys.usb.config", old_value, "");
+ 	if (strcmp(old_value, "adb") != 0) {
+-		char vendor[PROPERTY_VALUE_MAX];
+-		char product[PROPERTY_VALUE_MAX];
+-		property_set("sys.usb.config", "none");
+-		property_get("usb.vendor", vendor, "18D1");
+-		property_get("usb.product.adb", product, "D001");
+-		string vendorstr = vendor;
+-		string productstr = product;
+-		TWFunc::write_to_file("/sys/class/android_usb/android0/idVendor", vendorstr);
+-		TWFunc::write_to_file("/sys/class/android_usb/android0/idProduct", productstr);
+-		usleep(2000);
+-	}
++        char configfs[PROPERTY_VALUE_MAX];
++        property_get("sys.usb.configfs", configfs, "0");
++        property_set("sys.usb.config", "none");
++        if (strcmp(configfs, "1") == 0) {
++            if (!p2_wait_usb_none()) return false;
++        } else {
++            char vendor[PROPERTY_VALUE_MAX], product[PROPERTY_VALUE_MAX];
++            property_get("usb.vendor", vendor, "18D1");
++            property_get("usb.product.adb", product, "D001");
++            TWFunc::write_to_file("/sys/class/android_usb/android0/idVendor", vendor);
++            TWFunc::write_to_file("/sys/class/android_usb/android0/idProduct", product);
++        }
++    }
+ #ifdef TW_HAS_MTP
+ 	if (mtppid) {
+ 		LOGINFO("Disabling MTP\n");
+ 		int status;
+-		kill(mtppid, SIGKILL);
++		const pid_t child = mtppid;
++		kill(child, SIGKILL);
+ 		mtppid = 0;
+ 		// We don't care about the exit value, but this prevents a zombie process
+-		waitpid(mtppid, &status, 0);
++		waitpid(child, &status, 0);
+ 		close(mtp_write_fd);
+ 		mtp_write_fd = -1;
+ 	}
+diff --git a/prebuilt/Android.mk b/prebuilt/Android.mk
+index 762fdcf..b0659b5 100644
+--- a/prebuilt/Android.mk
++++ b/prebuilt/Android.mk
+@@ -83,6 +83,8 @@ RECOVERY_LIBRARY_SOURCE_FILES += $(TARGET_RECOVERY_ROOT_OUT)/system/lib64/libmdn
+ RECOVERY_LIBRARY_SOURCE_FILES += $(TARGET_OUT_SHARED_LIBRARIES)/android.hardware.boot@1.0.so
+ RECOVERY_LIBRARY_SOURCE_FILES += $(TARGET_OUT_SHARED_LIBRARIES)/android.hardware.boot@1.1.so
+ RECOVERY_LIBRARY_SOURCE_FILES += $(TARGET_OUT_SHARED_LIBRARIES)/android.hardware.boot@1.2.so
++RECOVERY_LIBRARY_SOURCE_FILES += $(TARGET_OUT_SHARED_LIBRARIES)/android.hardware.boot-V1-ndk.so
++RECOVERY_LIBRARY_SOURCE_FILES += $(TARGET_OUT_SHARED_LIBRARIES)/libboot_control_client.so
+ RECOVERY_LIBRARY_SOURCE_FILES += $(TARGET_OUT_SHARED_LIBRARIES)/libapexsupport.so
+ RECOVERY_LIBRARY_SOURCE_FILES += $(TARGET_OUT_SHARED_LIBRARIES)/libasyncio.so
+ RECOVERY_LIBRARY_SOURCE_FILES += $(TARGET_OUT_SHARED_LIBRARIES)/libinit.so
+@@ -499,6 +501,15 @@ LOCAL_POST_INSTALL_CMD += \
+     mkdir -p $(TARGET_RECOVERY_ROOT_OUT)/system/etc/selinux/ && \
+     mkdir -p $(TARGET_RECOVERY_ROOT_OUT)/vendor/etc/selinux/ && \
+     mkdir -p $(TARGET_RECOVERY_ROOT_OUT)/system/etc/task_profiles/ && \
++    mkdir -p $(TARGET_RECOVERY_ROOT_OUT)/vendor/bin/hw $(TARGET_RECOVERY_ROOT_OUT)/vendor/lib64/hw && \
++    cp $(TARGET_OUT_VENDOR_EXECUTABLES)/hw/android.hardware.keymaster@3.0-service $(TARGET_RECOVERY_ROOT_OUT)/vendor/bin/hw/ && \
++    cp $(TARGET_OUT_VENDOR_EXECUTABLES)/hw/android.hardware.gatekeeper@1.0-service $(TARGET_RECOVERY_ROOT_OUT)/vendor/bin/hw/ && \
++    cp $(TARGET_OUT_VENDOR_SHARED_LIBRARIES)/hw/android.hardware.keymaster@3.0-impl.so $(TARGET_RECOVERY_ROOT_OUT)/vendor/lib64/hw/ && \
++    cp $(TARGET_OUT_VENDOR_SHARED_LIBRARIES)/hw/android.hardware.gatekeeper@1.0-impl.so $(TARGET_RECOVERY_ROOT_OUT)/vendor/lib64/hw/ && \
++    cp $(TARGET_OUT_VENDOR_SHARED_LIBRARIES)/libkeymaster3device.so $(TARGET_RECOVERY_ROOT_OUT)/vendor/lib64/ && \
++    cp $(TARGET_OUT_VENDOR_SHARED_LIBRARIES)/android.hardware.keymaster@3.0.so $(TARGET_RECOVERY_ROOT_OUT)/vendor/lib64/ && \
++    cp $(TARGET_OUT_VENDOR_SHARED_LIBRARIES)/android.hardware.gatekeeper@1.0.so $(TARGET_RECOVERY_ROOT_OUT)/vendor/lib64/ && \
++    cp $(TARGET_OUT_ETC)/task_profiles.json $(TARGET_RECOVERY_ROOT_OUT)/system/etc/task_profiles.json && \
+     cp $(TARGET_OUT_ETC)/selinux/plat_service_contexts $(TARGET_RECOVERY_ROOT_OUT)/system/etc/selinux/plat_service_contexts && \
+     cp $(TARGET_OUT_ETC)/selinux/plat_hwservice_contexts $(TARGET_RECOVERY_ROOT_OUT)/system/etc/selinux/plat_hwservice_contexts && \
+     cp $(TARGET_OUT_VENDOR_ETC)/selinux/vndservice_contexts $(TARGET_RECOVERY_ROOT_OUT)/vendor/etc/selinux/vndservice_contexts && \
+@@ -510,6 +521,7 @@ LOCAL_POST_INSTALL_CMD += \
+         LOCAL_POST_INSTALL_CMD += \
+             && cp $(TARGET_OUT_ETC)/mke2fs.conf $(TARGET_RECOVERY_ROOT_OUT)/system/etc/mke2fs.conf
+     endif
++LOCAL_REQUIRED_MODULES += android.hardware.keymaster@3.0-service android.hardware.keymaster@3.0-impl android.hardware.gatekeeper@1.0-service android.hardware.gatekeeper@1.0-impl libkeymaster3device
+ LOCAL_REQUIRED_MODULES += init_second_stage.recovery \
+     reboot.recovery \
+     plat_service_contexts \
