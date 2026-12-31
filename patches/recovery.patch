@@ -215,14 +215,14 @@ index 61d47e5..543c2e4 100644
  
  #ifdef TW_SCREEN_BLANK_ON_BOOT
 diff --git a/gui/libfoxui_defaults.go b/gui/libfoxui_defaults.go
-index 88d0e6a..c31343f 100644
+index 88d0e6a..1645c47 100644
 --- a/gui/libfoxui_defaults.go
 +++ b/gui/libfoxui_defaults.go
 @@ -273,6 +273,13 @@ func copyTheme(ctx android.BaseContext) bool {
  func globalFlags(ctx android.BaseContext) []string {
  	var cflags []string
  
-+	if ctx.Config().DeviceName() == "kuntao" && getMakeVars(ctx, "TW_NO_SCREEN_BLANK") == "true" {
++	if ctx.Config().DeviceName() == "kuntao" {
 +		cflags = append(cflags, "-DP2_KUNTAO_UI")
 +		if ctx.Config().Getenv("FOX_NO_BLANK_DT2W") == "" {
 +			cflags = append(cflags, "-DFOX_NO_BLANK_DT2W=1")
